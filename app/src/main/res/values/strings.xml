@@ -1,0 +1,54 @@
+<resources>
+    <string name="app_name">LocalMind AI</string>
+
+    <!-- Navigation & Screens -->
+    <string name="nav_chat">Chat</string>
+    <string name="nav_models">Local Models</string>
+    <string name="nav_hardware">Hardware Acceleration</string>
+    <string name="nav_settings">Settings</string>
+    <string name="new_chat">New Chat</string>
+    <string name="back_cd">Navigate back</string>
+    <string name="open_drawer_cd">Open chat history drawer</string>
+
+    <!-- Chat Screen -->
+    <string name="no_model_loaded">No Model</string>
+    <string name="select_model_prompt">Select or import a local .litertlm model to begin private offline chat.</string>
+    <string name="message_input_hint">Ask anything offline…</string>
+    <string name="send_message_cd">Send message</string>
+    <string name="stop_generation_cd">Stop generation</string>
+    <string name="attach_image_cd">Attach image</string>
+    <string name="remove_attachment_cd">Remove attached image</string>
+    <string name="replace_attachment_cd">Replace attached image</string>
+    <string name="copy_response">Copy</string>
+    <string name="regenerate_response">Regenerate</string>
+    <string name="share_response">Share</string>
+    <string name="copied_to_clipboard">Copied to clipboard</string>
+    <string name="copy_code">Copy code</string>
+    <string name="vision_unsupported_error">The loaded model (%1$s) is text-only and does not support image inputs. Switch to a multimodal model such as Gemma 4 E2B or Gemma 3n to ask questions about images.</string>
+    <string name="load_model_first_error">Load a local .litertlm model in Local Models before sending a message.</string>
+    <string name="generating_status">Generating locally…</string>
+
+    <!-- Resource Monitor -->
+    <string name="resource_monitor_title">Live Telemetry</string>
+    <string name="toggle_monitor_cd">Toggle live resource monitor</string>
+
+    <!-- Model Manager -->
+    <string name="import_model_file">Import .litertlm File</string>
+    <string name="import_model_folder">Import Model Folder</string>
+    <string name="load_model">Load</string>
+    <string name="unload_model">Unload</string>
+    <string name="loaded_badge">Active</string>
+    <string name="remove_model">Remove</string>
+    <string name="model_format_notice_title">Supported Format: LiteRT-LM (.litertlm)</string>
+    <string name="model_format_notice_body">LocalMind AI runs .litertlm model bundles directly on-device (including Google Gemma 4 E2B, Gemma 3n, Qwen, and Phi LiteRT-LM releases). Raw GGUF, safetensors, or standard Hugging Face checkpoints cannot be loaded directly and must first be converted to .litertlm using Google AI Edge Torch / LiteRT-LM conversion tools.</string>
+
+    <!-- Hardware Acceleration -->
+    <string name="backend_auto">Auto</string>
+    <string name="backend_cpu">CPU</string>
+    <string name="backend_gpu">GPU</string>
+
+    <!-- Settings -->
+    <string name="clear_history">Clear All Conversations</string>
+    <string name="privacy_guarantee_title">100% On-Device Privacy</string>
+    <string name="privacy_guarantee_body">LocalMind AI declares no INTERNET permission. All prompts, images, model weights, and conversation history stay strictly on your device.</string>
+</resources>
