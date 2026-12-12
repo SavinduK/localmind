@@ -37,9 +37,11 @@ class MainActivity : ComponentActivity() {
         if (!isChangingConfigurations) {
             lifecycleScope.launch {
                 val settings = app.settingsRepository.settingsFlow.first()
-                if (settings.autoUnloadOnBackground && app.liteRTLMEngine.engineState.value.loadedModel != null) {
+                if (settings.autoUnloadOnBackground &&
+                    app.activeEngineCoordinator.unifiedState.value.loadState == com.example.data.model.ModelLoadState.LOADED
+                ) {
                     app.conversationManager.stopGeneration()
-                    app.liteRTLMEngine.unloadModel()
+                    app.activeEngineCoordinator.unloadActiveModel()
                 }
             }
         }

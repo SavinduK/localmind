@@ -349,7 +349,7 @@ class LiteRTLMEngine(
     private fun toLiteRtBackend(backend: ActiveBackend): Backend {
         return when (backend) {
             ActiveBackend.GPU -> Backend.GPU()
-            ActiveBackend.CPU, ActiveBackend.NONE -> Backend.CPU()
+            ActiveBackend.CPU, ActiveBackend.NONE, ActiveBackend.AICORE_NPU -> Backend.CPU()
         }
     }
 }

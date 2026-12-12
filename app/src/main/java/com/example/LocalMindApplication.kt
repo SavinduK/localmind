@@ -5,7 +5,9 @@ import com.example.data.local.ChatHistoryRepository
 import com.example.data.local.LocalMindDatabase
 import com.example.data.local.ModelRepository
 import com.example.data.local.SettingsRepository
+import com.example.engine.ActiveEngineCoordinator
 import com.example.engine.ConversationManager
+import com.example.engine.GeminiNanoEngine
 import com.example.engine.HardwareAccelerationManager
 import com.example.engine.ImageAttachmentManager
 import com.example.engine.LiteRTLMEngine
@@ -29,6 +31,10 @@ class LocalMindApplication : Application() {
         private set
     lateinit var liteRTLMEngine: LiteRTLMEngine
         private set
+    lateinit var geminiNanoEngine: GeminiNanoEngine
+        private set
+    lateinit var activeEngineCoordinator: ActiveEngineCoordinator
+        private set
     lateinit var conversationManager: ConversationManager
         private set
 
@@ -46,12 +52,24 @@ class LocalMindApplication : Application() {
             hardwareManager = hardwareAccelerationManager,
             resourceMonitor = resourceMonitor
         )
+        geminiNanoEngine = GeminiNanoEngine(
+            resourceMonitor = resourceMonitor
+        )
+        activeEngineCoordinator = ActiveEngineCoordinator(
+            liteRTLMEngine = liteRTLMEngine,
+            geminiNanoEngine = geminiNanoEngine,
+            hardwareManager = hardwareAccelerationManager
+        )
         conversationManager = ConversationManager(
-            engine = liteRTLMEngine,
+            liteRTLMEngine = liteRTLMEngine,
+            geminiNanoEngine = geminiNanoEngine,
+            activeEngineCoordinator = activeEngineCoordinator,
             chatHistoryRepository = chatHistoryRepository,
             modelRepository = modelRepository,
-            settingsRepository = settingsRepository,
+            settingsRepository = settingsRepo(),
             resourceMonitor = resourceMonitor
         )
     }
+
+    private fun settingsRepo() = settingsRepository
 }

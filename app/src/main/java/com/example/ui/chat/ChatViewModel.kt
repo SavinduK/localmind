@@ -7,12 +7,16 @@ import androidx.lifecycle.viewModelScope
 import com.example.LocalMindApplication
 import com.example.data.model.AppSettings
 import com.example.data.model.ConversationEntity
+import com.example.data.model.InferenceRuntime
 import com.example.data.model.MessageEntity
+import com.example.data.model.ModelLoadState
 import com.example.data.model.ModelRecord
 import com.example.engine.AttachedImage
-import com.example.engine.EngineState
+import com.example.engine.GeminiNanoEngine
+import com.example.engine.GeminiNanoState
 import com.example.engine.GenerationState
 import com.example.engine.ResourceSnapshot
+import com.example.engine.UnifiedEngineState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -32,7 +36,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val chatHistoryRepo = app.chatHistoryRepository
     private val modelRepo = app.modelRepository
     private val settingsRepo = app.settingsRepository
-    private val engine = app.liteRTLMEngine
+    private val geminiNanoEngine = app.geminiNanoEngine
+    private val engineCoordinator = app.activeEngineCoordinator
     private val conversationManager = app.conversationManager
     private val imageManager = app.imageAttachmentManager
     private val resourceMonitor = app.resourceMonitor
@@ -47,7 +52,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val pendingAttachments: StateFlow<List<AttachedImage>> = _pendingAttachments.asStateFlow()
 
     private val _replacingAttachmentId = MutableStateFlow<String?>(null)
-    val replacingAttachmentId: StateFlow<String?> = _replacingAttachmentId.asStateFlow()
 
     private val _uiBannerError = MutableStateFlow<String?>(null)
     val uiBannerError: StateFlow<String?> = _uiBannerError.asStateFlow()
@@ -85,13 +89,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val engineState: StateFlow<EngineState> = engine.engineState
+    val unifiedEngineState: StateFlow<UnifiedEngineState> = engineCoordinator.unifiedState
+    val geminiNanoState: StateFlow<GeminiNanoState> = geminiNanoEngine.nanoState
     val generationState: StateFlow<GenerationState> = conversationManager.generationState
     val resourceSnapshot: StateFlow<ResourceSnapshot> = resourceMonitor.snapshot
 
     init {
         resourceMonitor.startMonitoring()
         viewModelScope.launch {
+            geminiNanoEngine.refreshAvailability()
             val existing = chatHistoryRepo.conversations.first()
             if (existing.isNotEmpty() && _currentConversationId.value == null) {
                 _currentConversationId.value = existing.first().id
@@ -117,11 +123,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun startNewConversation() {
         viewModelScope.launch {
             conversationManager.switchConversation(null)
-            val loaded = engine.engineState.value.loadedModel?.model
+            val unified = engineCoordinator.unifiedState.value
             val created = chatHistoryRepo.createConversation(
                 title = "New Chat",
-                modelId = loaded?.id,
-                modelName = loaded?.displayName
+                modelId = unified.activeModelId,
+                modelName = unified.activeModelName
             )
             _currentConversationId.value = created.id
             clearPendingAttachments()
@@ -157,15 +163,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val attachments = _pendingAttachments.value
         if (trimmed.isEmpty() && attachments.isEmpty()) return
 
-        val loadedInfo = engine.engineState.value.loadedModel
-        if (loadedInfo == null) {
-            _uiBannerError.value = "Load a local .litertlm model first before sending a message."
+        val unified = engineCoordinator.unifiedState.value
+        if (unified.loadState != ModelLoadState.LOADED || unified.activeModelName == null) {
+            _uiBannerError.value = "Load a local .litertlm model or warm up Gemini Nano (AICore) first."
             return
         }
 
-        if (attachments.isNotEmpty() && !loadedInfo.supportsVisionRuntime) {
+        if (attachments.isNotEmpty() && !unified.supportsVision) {
             _uiBannerError.value =
-                "The loaded model (${loadedInfo.model.displayName}) is text-only and does not support vision/image input. Switch to a multimodal model like Gemma 4 E2B or remove the attached images."
+                "The loaded model (${unified.activeModelName}) is text-only and does not support vision/image input. Switch to a multimodal model like Gemma 4 E2B or Gemini Nano."
             return
         }
 
@@ -174,8 +180,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             if (convId == null) {
                 val created = chatHistoryRepo.createConversation(
                     title = trimmed.ifBlank { "Image analysis" }.take(42),
-                    modelId = loadedInfo.model.id,
-                    modelName = loadedInfo.model.displayName
+                    modelId = unified.activeModelId,
+                    modelName = unified.activeModelName
                 )
                 convId = created.id
                 _currentConversationId.value = convId
@@ -257,12 +263,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadModel(model: ModelRecord) {
         viewModelScope.launch {
+            conversationManager.stopGeneration()
             val appSettings = settingsRepo.settingsFlow.first()
             val history = _currentConversationId.value?.let {
                 chatHistoryRepo.getMessagesOnce(it)
             } ?: emptyList()
 
-            engine.loadModel(
+            engineCoordinator.loadLiteRtModel(
                 model = model,
                 backendMode = appSettings.defaultBackendMode,
                 settings = appSettings,
@@ -279,10 +286,38 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun loadGeminiNano() {
+        viewModelScope.launch {
+            conversationManager.stopGeneration()
+            engineCoordinator.loadGeminiNano()
+                .onSuccess {
+                    settingsRepo.setLastLoadedModelId(GeminiNanoEngine.GEMINI_NANO_MODEL_ID)
+                }
+                .onFailure { err ->
+                    _uiBannerError.value = err.message ?: "Failed to load Gemini Nano via AICore."
+                }
+        }
+    }
+
+    fun downloadGeminiNano() {
+        viewModelScope.launch {
+            geminiNanoEngine.downloadNanoModel()
+                .onFailure { err ->
+                    _uiBannerError.value = err.message ?: "Gemini Nano download failed."
+                }
+        }
+    }
+
+    fun refreshGeminiNano() {
+        viewModelScope.launch {
+            geminiNanoEngine.refreshAvailability()
+        }
+    }
+
     fun unloadModel() {
         viewModelScope.launch {
             conversationManager.stopGeneration()
-            engine.unloadModel()
+            engineCoordinator.unloadActiveModel()
             settingsRepo.setLastLoadedModelId(null)
         }
     }

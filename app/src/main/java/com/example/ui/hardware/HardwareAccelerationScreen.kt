@@ -47,7 +47,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.ActiveBackend
 import com.example.data.model.BackendMode
+import com.example.data.model.InferenceRuntime
 import com.example.data.model.ModelLoadState
+import com.example.engine.NanoFeatureAvailability
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,7 +59,9 @@ fun HardwareAccelerationScreen(
 ) {
     val capabilities by viewModel.capabilities.collectAsStateWithLifecycle()
     val runtimeState by viewModel.runtimeState.collectAsStateWithLifecycle()
-    val engineState by viewModel.engineState.collectAsStateWithLifecycle()
+    val liteRtState by viewModel.liteRtEngineState.collectAsStateWithLifecycle()
+    val unifiedState by viewModel.unifiedEngineState.collectAsStateWithLifecycle()
+    val nanoState by viewModel.geminiNanoState.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val applyMessage by viewModel.applyStatusMessage.collectAsStateWithLifecycle()
 
@@ -108,7 +112,7 @@ fun HardwareAccelerationScreen(
                         ) {
                             Text("Loaded Model", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
-                                text = engineState.loadedModel?.model?.displayName ?: "None",
+                                text = unifiedState.activeModelName ?: "None",
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
                             )
                         }
@@ -118,16 +122,23 @@ fun HardwareAccelerationScreen(
                         ) {
                             Text("Active Backend", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
-                                text = runtimeState.activeBackend.label,
+                                text = unifiedState.activeBackend.label,
                                 style = MaterialTheme.typography.labelLarge,
-                                color = when (runtimeState.activeBackend) {
+                                color = when (unifiedState.activeBackend) {
                                     ActiveBackend.GPU -> MaterialTheme.colorScheme.secondary
+                                    ActiveBackend.AICORE_NPU -> MaterialTheme.colorScheme.tertiary
                                     ActiveBackend.CPU -> MaterialTheme.colorScheme.primary
                                     ActiveBackend.NONE -> MaterialTheme.colorScheme.onSurfaceVariant
                                 }
                             )
                         }
-                        if (runtimeState.visionBackend != ActiveBackend.NONE) {
+                        if (unifiedState.activeRuntime == InferenceRuntime.GEMINI_NANO_AICORE) {
+                            Text(
+                                text = "Gemini Nano executes inside Android AICore, which automatically schedules hardware acceleration (NPU/GPU/CPU) at the system level.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else if (runtimeState.visionBackend != ActiveBackend.NONE) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
@@ -197,7 +208,7 @@ fun HardwareAccelerationScreen(
 
             item {
                 Text(
-                    text = "Inference Backend Mode",
+                    text = "LiteRT-LM Backend Mode",
                     style = MaterialTheme.typography.titleMedium
                 )
             }
@@ -235,9 +246,9 @@ fun HardwareAccelerationScreen(
                 )
             }
 
-            if (engineState.loadedModel != null) {
+            if (liteRtState.loadedModel != null && unifiedState.activeRuntime == InferenceRuntime.LITERT_LM) {
                 item {
-                    val isLoading = engineState.loadState == ModelLoadState.LOADING
+                    val isLoading = liteRtState.loadState == ModelLoadState.LOADING
                     Button(
                         onClick = viewModel::applyAndReloadActiveModel,
                         enabled = !isLoading,
@@ -252,7 +263,7 @@ fun HardwareAccelerationScreen(
                             Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                         }
                         Spacer(Modifier.width(8.dp))
-                        Text("Apply & Reload ${engineState.loadedModel!!.model.displayName}")
+                        Text("Apply & Reload ${liteRtState.loadedModel!!.model.displayName}")
                     }
                 }
             }
@@ -276,6 +287,18 @@ fun HardwareAccelerationScreen(
                         HardwareRow("OpenGL ES", capabilities.glEsVersion)
                         HardwareRow("Vulkan Hardware", if (capabilities.hasVulkan) "Available" else "Not detected")
                         HardwareRow("OpenCL Shared Lib", if (capabilities.hasOpenClLibrary) "Detected" else "Not exposed")
+                        HardwareRow("Android AICore Pkg", if (capabilities.hasAiCorePackage) "Installed" else "Not installed")
+                        HardwareRow(
+                            "Gemini Nano (AICore)",
+                            when (nanoState.availability) {
+                                NanoFeatureAvailability.AVAILABLE -> "Available (${nanoState.baseModelName})"
+                                NanoFeatureAvailability.DOWNLOADABLE -> "Supported (Downloadable)"
+                                NanoFeatureAvailability.DOWNLOADING -> "Downloading"
+                                NanoFeatureAvailability.CHECKING -> "Checking…"
+                                NanoFeatureAvailability.UNAVAILABLE -> "Unavailable"
+                                NanoFeatureAvailability.ERROR -> "Error"
+                            }
+                        )
                         HardwareRow("GPU Eligibility", if (capabilities.isGpuAccelerationSupported) "Eligible" else "CPU Recommended")
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         Text(

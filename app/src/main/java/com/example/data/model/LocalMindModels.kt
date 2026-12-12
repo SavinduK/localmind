@@ -17,7 +17,15 @@ enum class BackendMode(val displayName: String) {
 enum class ActiveBackend(val label: String) {
     NONE("None"),
     CPU("CPU"),
-    GPU("GPU")
+    GPU("GPU"),
+    AICORE_NPU("AICore")
+}
+
+@Serializable
+enum class InferenceRuntime {
+    NONE,
+    LITERT_LM,
+    GEMINI_NANO_AICORE
 }
 
 @Serializable
@@ -30,6 +38,7 @@ enum class ThemePreference(val displayName: String) {
 @Serializable
 enum class ModelFormat(val label: String, val isSupported: Boolean) {
     LITERTLM(".litertlm", true),
+    GEMINI_NANO("AICore Nano", true),
     UNSUPPORTED_GGUF(".gguf", false),
     UNSUPPORTED_SAFETENSORS(".safetensors", false),
     UNSUPPORTED_CHECKPOINT("HF Checkpoint", false),

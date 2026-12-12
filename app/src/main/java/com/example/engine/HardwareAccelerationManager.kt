@@ -18,6 +18,7 @@ data class HardwareCapabilities(
     val glEsVersion: String,
     val hasVulkan: Boolean,
     val hasOpenClLibrary: Boolean,
+    val hasAiCorePackage: Boolean,
     val isEmulator: Boolean,
     val isGpuAccelerationSupported: Boolean,
     val gpuAssessmentReason: String
@@ -125,6 +126,16 @@ class HardwareAccelerationManager(private val context: Context) {
             else -> "No GPU compute delegate markers detected; CPU backend recommended."
         }
 
+        val hasAiCorePackage = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo("com.google.android.aicore", PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo("com.google.android.aicore", 0)
+            }
+            true
+        }.getOrDefault(false)
+
         return HardwareCapabilities(
             deviceName = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}",
             socLabel = soc,
@@ -132,6 +143,7 @@ class HardwareAccelerationManager(private val context: Context) {
             glEsVersion = glEsVersion,
             hasVulkan = hasVulkan,
             hasOpenClLibrary = hasOpenClFile,
+            hasAiCorePackage = hasAiCorePackage,
             isEmulator = isEmulator,
             isGpuAccelerationSupported = gpuSupported,
             gpuAssessmentReason = reason

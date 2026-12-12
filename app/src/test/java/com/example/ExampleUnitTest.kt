@@ -15,13 +15,15 @@ import org.junit.Test
 class ExampleUnitTest {
 
     @Test
-    fun `only litertlm format is marked supported`() {
+    fun `only litertlm and gemini nano formats are marked supported`() {
         assertTrue(ModelFormat.LITERTLM.isSupported)
+        assertTrue(ModelFormat.GEMINI_NANO.isSupported)
         assertFalse(ModelFormat.UNSUPPORTED_GGUF.isSupported)
         assertFalse(ModelFormat.UNSUPPORTED_SAFETENSORS.isSupported)
         assertFalse(ModelFormat.UNSUPPORTED_CHECKPOINT.isSupported)
         assertFalse(ModelFormat.UNSUPPORTED_TASK.isSupported)
         assertFalse(ModelFormat.UNKNOWN.isSupported)
+        assertEquals("AICore", ActiveBackend.AICORE_NPU.label)
     }
 
     @Test

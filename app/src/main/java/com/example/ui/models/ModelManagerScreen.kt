@@ -26,8 +26,11 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -59,8 +62,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.InferenceRuntime
 import com.example.data.model.ModelLoadState
 import com.example.data.model.ModelRecord
+import com.example.engine.GeminiNanoState
+import com.example.engine.NanoFeatureAvailability
 import com.example.ui.components.formatMb
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -70,7 +76,8 @@ fun ModelManagerScreen(
     onNavigateBack: () -> Unit
 ) {
     val models by viewModel.models.collectAsStateWithLifecycle()
-    val engineState by viewModel.engineState.collectAsStateWithLifecycle()
+    val engineState by viewModel.unifiedEngineState.collectAsStateWithLifecycle()
+    val nanoState by viewModel.geminiNanoState.collectAsStateWithLifecycle()
     val importState by viewModel.importState.collectAsStateWithLifecycle()
 
     var modelPendingDelete by remember { mutableStateOf<ModelRecord?>(null) }
@@ -147,6 +154,20 @@ fun ModelManagerScreen(
                         Text("Import Folder")
                     }
                 }
+            }
+
+            // Google Gemini Nano via Android AICore card
+            item {
+                GeminiNanoAiCoreCard(
+                    nanoState = nanoState,
+                    isActive = engineState.activeRuntime == InferenceRuntime.GEMINI_NANO_AICORE &&
+                        engineState.loadState == ModelLoadState.LOADED,
+                    isLoadingAny = engineState.loadState == ModelLoadState.LOADING,
+                    onRefresh = viewModel::refreshGeminiNanoStatus,
+                    onDownload = viewModel::downloadGeminiNano,
+                    onLoad = viewModel::loadGeminiNano,
+                    onUnload = viewModel::unloadModel
+                )
             }
 
             if (importState.isImporting) {
@@ -290,11 +311,11 @@ fun ModelManagerScreen(
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = "Supported Format: LiteRT-LM (.litertlm)",
+                                text = "Supported Formats: LiteRT-LM (.litertlm) & AICore Nano",
                                 style = MaterialTheme.typography.titleSmall
                             )
                             Text(
-                                text = "Compatible with Google Gemma 4 E2B, Gemma 3n, Qwen, and Phi .litertlm bundles stored locally on your device. Arbitrary GGUF, safetensors, or raw Hugging Face checkpoints cannot be loaded directly and must be converted to .litertlm first.",
+                                text = "Run .litertlm model bundles locally (such as Google Gemma 4 E2B, Gemma 3n, Qwen, and Phi) or use system-managed Gemini Nano via Android AICore on supported devices. Arbitrary GGUF, safetensors, or raw Hugging Face checkpoints cannot be loaded directly and must be converted to .litertlm first.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -316,7 +337,7 @@ fun ModelManagerScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "No Models Imported",
+                                text = "No Imported .litertlm Models",
                                 style = MaterialTheme.typography.titleMedium
                             )
                             Text(
@@ -329,7 +350,8 @@ fun ModelManagerScreen(
                 }
             } else {
                 items(models, key = { it.id }) { model ->
-                    val isThisLoaded = engineState.loadedModel?.model?.id == model.id &&
+                    val isThisLoaded = engineState.activeRuntime == InferenceRuntime.LITERT_LM &&
+                        engineState.activeModelId == model.id &&
                         engineState.loadState == ModelLoadState.LOADED
                     val isLoadingAny = engineState.loadState == ModelLoadState.LOADING
 
@@ -337,7 +359,7 @@ fun ModelManagerScreen(
                         model = model,
                         isActive = isThisLoaded,
                         isLoading = isLoadingAny,
-                        activeBackendLabel = if (isThisLoaded) engineState.loadedModel?.activeBackend?.label else null,
+                        activeBackendLabel = if (isThisLoaded) engineState.activeBackend.label else null,
                         onLoad = { viewModel.loadModel(model) },
                         onUnload = { viewModel.unloadModel() },
                         onToggleVision = { viewModel.toggleVisionSupport(model) },
@@ -394,6 +416,148 @@ fun ModelManagerScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun GeminiNanoAiCoreCard(
+    nanoState: GeminiNanoState,
+    isActive: Boolean,
+    isLoadingAny: Boolean,
+    onRefresh: () -> Unit,
+    onDownload: () -> Unit,
+    onLoad: () -> Unit,
+    onUnload: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = if (isActive) MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.3f)
+        else MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                width = 1.dp,
+                color = if (isActive) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outlineVariant,
+                shape = RoundedCornerShape(18.dp)
+            )
+            .testTag("gemini_nano_aicore_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.tertiary
+                    )
+                    Column {
+                        Text(
+                            text = nanoState.baseModelName,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "Google Android AICore • System On-Device Model",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier.testTag("refresh_nano_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Re-check AICore availability",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CapabilityBadge(
+                    label = when (nanoState.availability) {
+                        NanoFeatureAvailability.CHECKING -> "Checking…"
+                        NanoFeatureAvailability.AVAILABLE -> "Available"
+                        NanoFeatureAvailability.DOWNLOADABLE -> "Downloadable"
+                        NanoFeatureAvailability.DOWNLOADING -> "Downloading"
+                        NanoFeatureAvailability.UNAVAILABLE -> "Unsupported"
+                        NanoFeatureAvailability.ERROR -> "Error"
+                    },
+                    highlighted = nanoState.availability == NanoFeatureAvailability.AVAILABLE
+                )
+                CapabilityBadge(label = "AICore NPU/GPU")
+                if (nanoState.isSupportedOnDevice) {
+                    CapabilityBadge(label = "Multimodal")
+                }
+            }
+
+            Text(
+                text = nanoState.statusMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            if (nanoState.availability == NanoFeatureAvailability.DOWNLOADING) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                when {
+                    isActive -> {
+                        OutlinedButton(onClick = onUnload) {
+                            Text("Unload Gemini Nano")
+                        }
+                    }
+                    nanoState.availability == NanoFeatureAvailability.AVAILABLE -> {
+                        Button(
+                            onClick = onLoad,
+                            enabled = !isLoadingAny,
+                            modifier = Modifier.testTag("load_gemini_nano_button")
+                        ) {
+                            if (isLoadingAny) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Text("Warm Up & Load")
+                        }
+                    }
+                    nanoState.availability == NanoFeatureAvailability.DOWNLOADABLE -> {
+                        Button(
+                            onClick = onDownload,
+                            modifier = Modifier.testTag("download_gemini_nano_button")
+                        ) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Download via AICore")
+                        }
+                    }
+                    nanoState.availability == NanoFeatureAvailability.CHECKING -> {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    }
+                }
+            }
+        }
     }
 }
 

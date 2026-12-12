@@ -203,11 +203,13 @@ fun ResourceMonitorPanel(
 private fun BackendPill(backend: ActiveBackend) {
     val bg = when (backend) {
         ActiveBackend.GPU -> MaterialTheme.colorScheme.secondaryContainer
+        ActiveBackend.AICORE_NPU -> MaterialTheme.colorScheme.tertiaryContainer
         ActiveBackend.CPU -> MaterialTheme.colorScheme.primaryContainer
         ActiveBackend.NONE -> MaterialTheme.colorScheme.surfaceContainerHighest
     }
     val fg = when (backend) {
         ActiveBackend.GPU -> MaterialTheme.colorScheme.onSecondaryContainer
+        ActiveBackend.AICORE_NPU -> MaterialTheme.colorScheme.onTertiaryContainer
         ActiveBackend.CPU -> MaterialTheme.colorScheme.onPrimaryContainer
         ActiveBackend.NONE -> MaterialTheme.colorScheme.onSurfaceVariant
     }

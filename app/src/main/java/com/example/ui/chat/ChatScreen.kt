@@ -9,7 +9,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,6 +49,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Lock
@@ -113,11 +113,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.model.ActiveBackend
 import com.example.data.model.ConversationEntity
+import com.example.data.model.InferenceRuntime
 import com.example.data.model.MessageEntity
 import com.example.data.model.ModelLoadState
 import com.example.data.model.ModelRecord
 import com.example.engine.AttachedImage
-import com.example.engine.EngineState
+import com.example.engine.GeminiNanoState
+import com.example.engine.NanoFeatureAvailability
+import com.example.engine.UnifiedEngineState
 import com.example.ui.components.MarkdownMessage
 import com.example.ui.components.ResourceMonitorPanel
 import com.example.ui.components.formatMb
@@ -138,7 +141,8 @@ fun ChatScreen(
     val conversations by viewModel.conversations.collectAsStateWithLifecycle()
     val currentConvId by viewModel.currentConversationId.collectAsStateWithLifecycle()
     val messages by viewModel.messages.collectAsStateWithLifecycle()
-    val engineState by viewModel.engineState.collectAsStateWithLifecycle()
+    val engineState by viewModel.unifiedEngineState.collectAsStateWithLifecycle()
+    val nanoState by viewModel.geminiNanoState.collectAsStateWithLifecycle()
     val generationState by viewModel.generationState.collectAsStateWithLifecycle()
     val resourceSnapshot by viewModel.resourceSnapshot.collectAsStateWithLifecycle()
     val monitorExpanded by viewModel.isMonitorExpanded.collectAsStateWithLifecycle()
@@ -158,35 +162,30 @@ fun ChatScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
 
-    // Photo picker (multiple images)
     val multiPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(4)
     ) { uris ->
         if (uris.isNotEmpty()) viewModel.addImagesFromUris(uris)
     }
 
-    // File picker for images (multiple)
     val multiFileImagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) viewModel.addImagesFromUris(uris)
     }
 
-    // Single photo picker for replacing an existing attachment
     val replacePhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         viewModel.replaceAttachmentFromUri(uri)
     }
 
-    // Auto-scroll to bottom on new message or streaming growth
     LaunchedEffect(messages.size, generationState.streamingText.length) {
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.lastIndex)
         }
     }
 
-    // Surface errors cleanly
     val activeError = bannerError ?: generationState.errorMessage
     LaunchedEffect(activeError) {
         if (!activeError.isNullOrBlank()) {
@@ -283,8 +282,8 @@ fun ChatScreen(
                     onTextChange = { inputText = it },
                     attachments = pendingAttachments,
                     isGenerating = generationState.isGenerating,
-                    supportsVision = engineState.loadedModel?.supportsVisionRuntime == true,
-                    hasLoadedModel = engineState.loadedModel != null,
+                    supportsVision = engineState.supportsVision,
+                    hasLoadedModel = engineState.loadState == ModelLoadState.LOADED,
                     onAttachClick = { showAttachSheet = true },
                     onRemoveAttachment = viewModel::removeAttachment,
                     onReplaceAttachment = { id ->
@@ -321,9 +320,11 @@ fun ChatScreen(
                     if (messages.isEmpty()) {
                         EmptyChatWelcome(
                             engineState = engineState,
+                            nanoState = nanoState,
                             onOpenModels = onOpenModels,
+                            onUseGeminiNano = viewModel::loadGeminiNano,
                             onQuickPrompt = { prompt ->
-                                if (engineState.loadedModel == null) {
+                                if (engineState.loadState != ModelLoadState.LOADED) {
                                     onOpenModels()
                                 } else {
                                     viewModel.sendUserMessage(prompt)
@@ -395,9 +396,17 @@ fun ChatScreen(
             ModelQuickSwitchSheet(
                 models = models,
                 engineState = engineState,
+                nanoState = nanoState,
                 onSelectModel = { model ->
                     showModelSheet = false
                     viewModel.loadModel(model)
+                },
+                onSelectGeminiNano = {
+                    showModelSheet = false
+                    viewModel.loadGeminiNano()
+                },
+                onDownloadGeminiNano = {
+                    viewModel.downloadGeminiNano()
                 },
                 onUnloadModel = {
                     showModelSheet = false
@@ -417,8 +426,8 @@ fun ChatScreen(
             containerColor = MaterialTheme.colorScheme.surface
         ) {
             AttachmentSourceSheet(
-                loadedModelName = engineState.loadedModel?.model?.displayName,
-                supportsVision = engineState.loadedModel?.supportsVisionRuntime == true,
+                loadedModelName = engineState.activeModelName,
+                supportsVision = engineState.supportsVision,
                 onPickPhotos = {
                     showAttachSheet = false
                     multiPhotoPicker.launch(
@@ -436,13 +445,12 @@ fun ChatScreen(
 
 @Composable
 private fun ModelSelectorPill(
-    engineState: EngineState,
+    engineState: UnifiedEngineState,
     onClick: () -> Unit
 ) {
-    val loaded = engineState.loadedModel
     val label = when (engineState.loadState) {
         ModelLoadState.LOADING -> "Loading model…"
-        ModelLoadState.LOADED -> loaded?.model?.displayName ?: "Model Ready"
+        ModelLoadState.LOADED -> engineState.activeModelName ?: "Model Ready"
         ModelLoadState.ERROR -> "Load Error"
         ModelLoadState.UNLOADED -> "Select Model"
     }
@@ -486,19 +494,25 @@ private fun ModelSelectorPill(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 150.dp)
             )
-            if (loaded != null) {
+            if (engineState.loadState == ModelLoadState.LOADED && engineState.activeBackend != ActiveBackend.NONE) {
+                val badgeBg = when (engineState.activeBackend) {
+                    ActiveBackend.GPU -> MaterialTheme.colorScheme.secondaryContainer
+                    ActiveBackend.AICORE_NPU -> MaterialTheme.colorScheme.tertiaryContainer
+                    else -> MaterialTheme.colorScheme.primaryContainer
+                }
+                val badgeFg = when (engineState.activeBackend) {
+                    ActiveBackend.GPU -> MaterialTheme.colorScheme.onSecondaryContainer
+                    ActiveBackend.AICORE_NPU -> MaterialTheme.colorScheme.onTertiaryContainer
+                    else -> MaterialTheme.colorScheme.onPrimaryContainer
+                }
                 Surface(
-                    color = if (loaded.activeBackend == ActiveBackend.GPU)
-                        MaterialTheme.colorScheme.secondaryContainer
-                    else MaterialTheme.colorScheme.primaryContainer,
+                    color = badgeBg,
                     shape = RoundedCornerShape(6.dp)
                 ) {
                     Text(
-                        text = loaded.activeBackend.label,
+                        text = engineState.activeBackend.label,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = if (loaded.activeBackend == ActiveBackend.GPU)
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        else MaterialTheme.colorScheme.onPrimaryContainer,
+                        color = badgeFg,
                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                     )
                 }
@@ -515,12 +529,14 @@ private fun ModelSelectorPill(
 
 @Composable
 private fun EmptyChatWelcome(
-    engineState: EngineState,
+    engineState: UnifiedEngineState,
+    nanoState: GeminiNanoState,
     onOpenModels: () -> Unit,
+    onUseGeminiNano: () -> Unit,
     onQuickPrompt: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val loaded = engineState.loadedModel
+    val isLoaded = engineState.loadState == ModelLoadState.LOADED && engineState.activeModelName != null
     Column(
         modifier = modifier.padding(horizontal = 24.dp),
         verticalArrangement = Arrangement.Center,
@@ -567,7 +583,7 @@ private fun EmptyChatWelcome(
                 modifier = Modifier.size(14.dp)
             )
             Text(
-                text = "Private on-device LiteRT-LM inference",
+                text = "Private on-device LiteRT-LM & AICore inference",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -575,7 +591,7 @@ private fun EmptyChatWelcome(
 
         Spacer(Modifier.height(22.dp))
 
-        if (loaded == null) {
+        if (!isLoaded) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp),
@@ -593,17 +609,36 @@ private fun EmptyChatWelcome(
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        text = "Import a .litertlm model from device storage (such as Gemma 4 E2B or Gemma 3n) to chat completely offline with CPU or GPU acceleration.",
+                        text = "Import a .litertlm model from device storage (such as Gemma 4 E2B) or use Google Gemini Nano via Android AICore if supported on your device.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Button(
-                        onClick = onOpenModels,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("welcome_open_models_button")
-                    ) {
-                        Text("Import or Load Local Model")
+                    if (nanoState.availability == NanoFeatureAvailability.AVAILABLE) {
+                        Button(
+                            onClick = onUseGeminiNano,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("welcome_use_nano_button")
+                        ) {
+                            Text("Warm Up ${nanoState.baseModelName} (AICore)")
+                        }
+                        OutlinedButton(
+                            onClick = onOpenModels,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("welcome_open_models_button")
+                        ) {
+                            Text("Manage .litertlm Models")
+                        }
+                    } else {
+                        Button(
+                            onClick = onOpenModels,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("welcome_open_models_button")
+                        ) {
+                            Text("Import or Load Local Model")
+                        }
                     }
                 }
             }
@@ -611,14 +646,14 @@ private fun EmptyChatWelcome(
             val prompts = listOf(
                 "Explain how on-device quantization works in simple terms",
                 "Write a clean Kotlin Coroutines Flow retry helper",
-                "Summarize key architectural differences between CPU and GPU LLM inference"
+                "Summarize key architectural differences between CPU, GPU, and NPU LLM inference"
             )
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "Ready with ${loaded.model.displayName} (${loaded.activeBackend.label})",
+                    text = "Ready with ${engineState.activeModelName} (${engineState.activeBackend.label})",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.align(Alignment.CenterHorizontally)
@@ -1200,11 +1235,17 @@ private fun ChatHistoryDrawer(
 @Composable
 private fun ModelQuickSwitchSheet(
     models: List<ModelRecord>,
-    engineState: EngineState,
+    engineState: UnifiedEngineState,
+    nanoState: GeminiNanoState,
     onSelectModel: (ModelRecord) -> Unit,
+    onSelectGeminiNano: () -> Unit,
+    onDownloadGeminiNano: () -> Unit,
     onUnloadModel: () -> Unit,
     onOpenModelManager: () -> Unit
 ) {
+    val isNanoLoaded = engineState.activeRuntime == InferenceRuntime.GEMINI_NANO_AICORE &&
+        engineState.loadState == ModelLoadState.LOADED
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1217,12 +1258,92 @@ private fun ModelQuickSwitchSheet(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("Select On-Device Model", style = MaterialTheme.typography.titleLarge)
-            if (engineState.loadedModel != null) {
+            if (engineState.loadState == ModelLoadState.LOADED) {
                 TextButton(onClick = onUnloadModel) {
                     Text("Unload", color = MaterialTheme.colorScheme.error)
                 }
             }
         }
+
+        // System AI: Google Gemini Nano via Android AICore
+        Text(
+            text = "SYSTEM ON-DEVICE AI (ANDROID AICORE)",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Surface(
+            onClick = {
+                when {
+                    isNanoLoaded -> Unit
+                    nanoState.availability == NanoFeatureAvailability.AVAILABLE -> onSelectGeminiNano()
+                    nanoState.availability == NanoFeatureAvailability.DOWNLOADABLE -> onDownloadGeminiNano()
+                }
+            },
+            shape = RoundedCornerShape(14.dp),
+            color = if (isNanoLoaded) MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
+            else MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(
+                    1.dp,
+                    if (isNanoLoaded) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outlineVariant,
+                    RoundedCornerShape(14.dp)
+                )
+                .testTag("sheet_gemini_nano_card")
+        ) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${nanoState.baseModelName} (AICore)",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Text(
+                        text = when (nanoState.availability) {
+                            NanoFeatureAvailability.CHECKING -> "Checking AICore support…"
+                            NanoFeatureAvailability.AVAILABLE -> "System-managed • Multimodal • Ready"
+                            NanoFeatureAvailability.DOWNLOADABLE -> "Supported • Tap to download via AICore"
+                            NanoFeatureAvailability.DOWNLOADING -> nanoState.statusMessage
+                            NanoFeatureAvailability.UNAVAILABLE -> "Not supported on this device"
+                            NanoFeatureAvailability.ERROR -> nanoState.errorMessage ?: "AICore error"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                when {
+                    isNanoLoaded -> Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "Active Gemini Nano model",
+                        tint = MaterialTheme.colorScheme.tertiary
+                    )
+                    nanoState.availability == NanoFeatureAvailability.DOWNLOADING ||
+                        nanoState.availability == NanoFeatureAvailability.CHECKING -> CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp
+                    )
+                    nanoState.availability == NanoFeatureAvailability.DOWNLOADABLE -> Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = "Download Gemini Nano",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    nanoState.availability == NanoFeatureAvailability.AVAILABLE -> Icon(
+                        imageVector = Icons.Rounded.SwapHoriz,
+                        contentDescription = "Load Gemini Nano",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = "LOCAL LITERT-LM MODELS",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
 
         if (models.isEmpty()) {
             Text(
@@ -1232,7 +1353,9 @@ private fun ModelQuickSwitchSheet(
             )
         } else {
             models.forEach { model ->
-                val isLoaded = engineState.loadedModel?.model?.id == model.id
+                val isLoaded = engineState.activeRuntime == InferenceRuntime.LITERT_LM &&
+                    engineState.activeModelId == model.id &&
+                    engineState.loadState == ModelLoadState.LOADED
                 Surface(
                     onClick = { if (!isLoaded) onSelectModel(model) },
                     shape = RoundedCornerShape(14.dp),
@@ -1312,7 +1435,7 @@ private fun AttachmentSourceSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "$loadedModelName is marked text-only. You can still preview attachments, or switch to a multimodal model like Gemma 4 E2B to analyze images.",
+                    text = "$loadedModelName is marked text-only. You can still preview attachments, or switch to a multimodal model like Gemma 4 E2B or Gemini Nano to analyze images.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onErrorContainer,
                     modifier = Modifier.padding(12.dp)

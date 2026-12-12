@@ -5,7 +5,9 @@ import com.example.data.local.ChatHistoryRepository
 import com.example.data.local.ModelRepository
 import com.example.data.local.SettingsRepository
 import com.example.data.model.AppSettings
+import com.example.data.model.InferenceRuntime
 import com.example.data.model.MessageEntity
+import com.example.data.model.ModelLoadState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,7 +30,9 @@ data class GenerationState(
 )
 
 class ConversationManager(
-    private val engine: LiteRTLMEngine,
+    private val liteRTLMEngine: LiteRTLMEngine,
+    private val geminiNanoEngine: GeminiNanoEngine,
+    private val activeEngineCoordinator: ActiveEngineCoordinator,
     private val chatHistoryRepository: ChatHistoryRepository,
     private val modelRepository: ModelRepository,
     private val settingsRepository: SettingsRepository,
@@ -53,7 +57,9 @@ class ConversationManager(
         } else {
             emptyList()
         }
-        engine.resetConversationSession(history, settings)
+        if (activeEngineCoordinator.unifiedState.value.activeRuntime == InferenceRuntime.LITERT_LM) {
+            liteRTLMEngine.resetConversationSession(history, settings)
+        }
     }
 
     fun sendMessage(
@@ -63,17 +69,17 @@ class ConversationManager(
     ) {
         if (_generationState.value.isGenerating) return
 
-        val loadedInfo = engine.engineState.value.loadedModel
-        if (loadedInfo == null) {
+        val unified = activeEngineCoordinator.unifiedState.value
+        if (unified.loadState != ModelLoadState.LOADED || unified.activeModelName == null) {
             _generationState.value = _generationState.value.copy(
-                errorMessage = "No local model is loaded. Open Local Models to import and load a .litertlm model."
+                errorMessage = "No local model is loaded. Open Local Models to import a .litertlm model or warm up Gemini Nano (AICore)."
             )
             return
         }
 
-        if (attachments.isNotEmpty() && !loadedInfo.supportsVisionRuntime) {
+        if (attachments.isNotEmpty() && !unified.supportsVision) {
             _generationState.value = _generationState.value.copy(
-                errorMessage = "The loaded model (${loadedInfo.model.displayName}) is text-only and does not support image input. Switch to a multimodal model such as Gemma 4 E2B."
+                errorMessage = "The loaded model (${unified.activeModelName}) is text-only and does not support image input. Switch to a multimodal model such as Gemma 4 E2B or Gemini Nano."
             )
             return
         }
@@ -98,25 +104,30 @@ class ConversationManager(
             }
             chatHistoryRepository.updateConversationModel(
                 conversationId = conversationId,
-                modelId = loadedInfo.model.id,
-                modelName = loadedInfo.model.displayName
+                modelId = unified.activeModelId,
+                modelName = unified.activeModelName
             )
-            modelRepository.markModelUsed(loadedInfo.model.id)
+            if (unified.activeRuntime == InferenceRuntime.LITERT_LM && unified.activeModelId != null) {
+                modelRepository.markModelUsed(unified.activeModelId)
+            }
 
             streamAssistantReply(
                 conversationId = conversationId,
                 promptText = promptText,
                 imagePaths = imagePaths,
+                priorHistory = existingMessages,
                 settings = settings,
-                modelName = loadedInfo.model.displayName,
-                backendName = loadedInfo.activeBackend.label
+                runtime = unified.activeRuntime,
+                modelName = unified.activeModelName,
+                backendName = unified.activeBackend.label
             )
         }
     }
 
     fun regenerateLastResponse(conversationId: String, assistantMessage: MessageEntity) {
         if (_generationState.value.isGenerating) return
-        val loadedInfo = engine.engineState.value.loadedModel ?: run {
+        val unified = activeEngineCoordinator.unifiedState.value
+        if (unified.loadState != ModelLoadState.LOADED || unified.activeModelName == null) {
             _generationState.value = _generationState.value.copy(
                 errorMessage = "Load a model before regenerating a response."
             )
@@ -133,14 +144,15 @@ class ConversationManager(
                 ?: return@launch
             val priorHistory = allMessages.subList(0, allMessages.indexOf(precedingUser))
 
-            // Remove target assistant message and anything after it
             chatHistoryRepository.deleteMessagesFrom(conversationId, assistantMessage.timestamp)
-            engine.resetConversationSession(priorHistory, settings)
+            if (unified.activeRuntime == InferenceRuntime.LITERT_LM) {
+                liteRTLMEngine.resetConversationSession(priorHistory, settings)
+            }
 
             val imagePaths = chatHistoryRepository.decodeImagePaths(precedingUser.imagePathsJson)
-            if (imagePaths.isNotEmpty() && !loadedInfo.supportsVisionRuntime) {
+            if (imagePaths.isNotEmpty() && !unified.supportsVision) {
                 _generationState.value = _generationState.value.copy(
-                    errorMessage = "The currently loaded model (${loadedInfo.model.displayName}) does not support images attached to this prompt."
+                    errorMessage = "The currently loaded model (${unified.activeModelName}) does not support images attached to this prompt."
                 )
                 return@launch
             }
@@ -149,9 +161,11 @@ class ConversationManager(
                 conversationId = conversationId,
                 promptText = precedingUser.content,
                 imagePaths = imagePaths,
+                priorHistory = priorHistory,
                 settings = settings,
-                modelName = loadedInfo.model.displayName,
-                backendName = loadedInfo.activeBackend.label
+                runtime = unified.activeRuntime,
+                modelName = unified.activeModelName,
+                backendName = unified.activeBackend.label
             )
         }
     }
@@ -160,7 +174,9 @@ class ConversationManager(
         conversationId: String,
         promptText: String,
         imagePaths: List<String>,
+        priorHistory: List<MessageEntity>,
         settings: AppSettings,
+        runtime: InferenceRuntime,
         modelName: String,
         backendName: String
     ) {
@@ -193,14 +209,28 @@ class ConversationManager(
         )
 
         try {
-            engine.sendMessageStream(
-                promptText = promptText,
-                imagePaths = imagePaths,
-                maxResponseLength = settings.maxResponseLength
-            ).collect { chunk ->
+            val tokenFlow = when (runtime) {
+                InferenceRuntime.GEMINI_NANO_AICORE -> {
+                    geminiNanoEngine.sendMessageStream(
+                        promptText = promptText,
+                        imagePaths = imagePaths,
+                        history = priorHistory,
+                        settings = settings
+                    )
+                }
+                InferenceRuntime.LITERT_LM -> {
+                    liteRTLMEngine.sendMessageStream(
+                        promptText = promptText,
+                        imagePaths = imagePaths,
+                        maxResponseLength = settings.maxResponseLength
+                    )
+                }
+                InferenceRuntime.NONE -> throw IllegalStateException("No active model runtime.")
+            }
+
+            tokenFlow.collect { chunk ->
                 accumulated.append(chunk)
                 chunkCount++
-                // Approximate tokens if chunk represents subword/word token emissions
                 estimatedTokenCount += maxOf(1, (chunk.length + 3) / 4)
                 val elapsedSec = ((SystemClock.elapsedRealtime() - startMs).coerceAtLeast(100L)) / 1000f
                 val tps = estimatedTokenCount / elapsedSec
@@ -275,9 +305,11 @@ class ConversationManager(
         val convId = _generationState.value.activeConversationId
         generationJob?.cancel()
         generationJob = null
-        val settings = settingsRepository.settingsFlow.first()
-        val history = if (convId != null) chatHistoryRepository.getMessagesOnce(convId) else emptyList()
-        engine.cancelActiveGeneration(history, settings)
+        if (activeEngineCoordinator.unifiedState.value.activeRuntime == InferenceRuntime.LITERT_LM) {
+            val settings = settingsRepository.settingsFlow.first()
+            val history = if (convId != null) chatHistoryRepository.getMessagesOnce(convId) else emptyList()
+            liteRTLMEngine.cancelActiveGeneration(history, settings)
+        }
         _generationState.value = _generationState.value.copy(isGenerating = false)
         resourceMonitor.updateInferenceState(isGenerating = false)
     }

@@ -7,7 +7,9 @@ import androidx.lifecycle.viewModelScope
 import com.example.LocalMindApplication
 import com.example.data.local.ModelImportResult
 import com.example.data.model.ModelRecord
-import com.example.engine.EngineState
+import com.example.engine.GeminiNanoEngine
+import com.example.engine.GeminiNanoState
+import com.example.engine.UnifiedEngineState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -28,19 +30,65 @@ class ModelManagerViewModel(application: Application) : AndroidViewModel(applica
     private val app = application as LocalMindApplication
     private val modelRepo = app.modelRepository
     private val settingsRepo = app.settingsRepository
-    private val engine = app.liteRTLMEngine
+    private val geminiNanoEngine = app.geminiNanoEngine
+    private val engineCoordinator = app.activeEngineCoordinator
     private val conversationManager = app.conversationManager
 
     val models: StateFlow<List<ModelRecord>> = modelRepo.modelsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val engineState: StateFlow<EngineState> = engine.engineState
+    val unifiedEngineState: StateFlow<UnifiedEngineState> = engineCoordinator.unifiedState
+    val geminiNanoState: StateFlow<GeminiNanoState> = geminiNanoEngine.nanoState
 
     private val _importState = MutableStateFlow(ImportUiState())
     val importState: StateFlow<ImportUiState> = _importState.asStateFlow()
 
+    init {
+        refreshGeminiNanoStatus()
+    }
+
     fun clearImportMessages() {
         _importState.value = _importState.value.copy(statusMessage = null, errorMessage = null)
+    }
+
+    fun refreshGeminiNanoStatus() {
+        viewModelScope.launch {
+            geminiNanoEngine.refreshAvailability()
+        }
+    }
+
+    fun downloadGeminiNano() {
+        viewModelScope.launch {
+            geminiNanoEngine.downloadNanoModel()
+                .onSuccess {
+                    _importState.value = _importState.value.copy(
+                        statusMessage = "Gemini Nano is ready via Android AICore."
+                    )
+                }
+                .onFailure { err ->
+                    _importState.value = _importState.value.copy(
+                        errorMessage = err.message ?: "Failed to download Gemini Nano via AICore."
+                    )
+                }
+        }
+    }
+
+    fun loadGeminiNano() {
+        viewModelScope.launch {
+            conversationManager.stopGeneration()
+            engineCoordinator.loadGeminiNano()
+                .onSuccess { state ->
+                    settingsRepo.setLastLoadedModelId(GeminiNanoEngine.GEMINI_NANO_MODEL_ID)
+                    _importState.value = _importState.value.copy(
+                        statusMessage = "${state.baseModelName} warmed up via Android AICore."
+                    )
+                }
+                .onFailure { err ->
+                    _importState.value = _importState.value.copy(
+                        errorMessage = err.message ?: "Failed to initialize Gemini Nano via AICore."
+                    )
+                }
+        }
     }
 
     fun importModelFile(uri: Uri) {
@@ -85,7 +133,7 @@ class ModelManagerViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch {
             conversationManager.stopGeneration()
             val settings = settingsRepo.settingsFlow.first()
-            engine.loadModel(
+            engineCoordinator.loadLiteRtModel(
                 model = model,
                 backendMode = settings.defaultBackendMode,
                 settings = settings
@@ -106,7 +154,7 @@ class ModelManagerViewModel(application: Application) : AndroidViewModel(applica
     fun unloadModel() {
         viewModelScope.launch {
             conversationManager.stopGeneration()
-            engine.unloadModel()
+            engineCoordinator.unloadActiveModel()
             settingsRepo.setLastLoadedModelId(null)
         }
     }
@@ -119,9 +167,9 @@ class ModelManagerViewModel(application: Application) : AndroidViewModel(applica
 
     fun removeModel(model: ModelRecord, deleteLocalFile: Boolean) {
         viewModelScope.launch {
-            if (engine.engineState.value.loadedModel?.model?.id == model.id) {
+            if (engineCoordinator.unifiedState.value.activeModelId == model.id) {
                 conversationManager.stopGeneration()
-                engine.unloadModel()
+                engineCoordinator.unloadActiveModel()
                 settingsRepo.setLastLoadedModelId(null)
             }
             modelRepo.removeModel(model, deleteLocalFile)

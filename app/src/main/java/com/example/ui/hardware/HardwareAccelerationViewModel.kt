@@ -6,9 +6,12 @@ import androidx.lifecycle.viewModelScope
 import com.example.LocalMindApplication
 import com.example.data.model.AppSettings
 import com.example.data.model.BackendMode
+import com.example.data.model.InferenceRuntime
 import com.example.engine.BackendRuntimeState
 import com.example.engine.EngineState
+import com.example.engine.GeminiNanoState
 import com.example.engine.HardwareCapabilities
+import com.example.engine.UnifiedEngineState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -22,12 +25,16 @@ class HardwareAccelerationViewModel(application: Application) : AndroidViewModel
     private val app = application as LocalMindApplication
     private val hardwareManager = app.hardwareAccelerationManager
     private val settingsRepo = app.settingsRepository
-    private val engine = app.liteRTLMEngine
+    private val liteRtEngine = app.liteRTLMEngine
+    private val geminiNanoEngine = app.geminiNanoEngine
+    private val engineCoordinator = app.activeEngineCoordinator
     private val conversationManager = app.conversationManager
 
     val capabilities: StateFlow<HardwareCapabilities> = hardwareManager.capabilities
     val runtimeState: StateFlow<BackendRuntimeState> = hardwareManager.runtimeState
-    val engineState: StateFlow<EngineState> = engine.engineState
+    val liteRtEngineState: StateFlow<EngineState> = liteRtEngine.engineState
+    val unifiedEngineState: StateFlow<UnifiedEngineState> = engineCoordinator.unifiedState
+    val geminiNanoState: StateFlow<GeminiNanoState> = geminiNanoEngine.nanoState
 
     val settings: StateFlow<AppSettings> = settingsRepo.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
@@ -37,6 +44,9 @@ class HardwareAccelerationViewModel(application: Application) : AndroidViewModel
 
     init {
         hardwareManager.refreshCapabilities()
+        viewModelScope.launch {
+            geminiNanoEngine.refreshAvailability()
+        }
     }
 
     fun selectBackendMode(mode: BackendMode) {
@@ -46,11 +56,12 @@ class HardwareAccelerationViewModel(application: Application) : AndroidViewModel
     }
 
     fun applyAndReloadActiveModel() {
-        val loaded = engine.engineState.value.loadedModel ?: return
+        val loaded = liteRtEngine.engineState.value.loadedModel ?: return
+        if (engineCoordinator.unifiedState.value.activeRuntime != InferenceRuntime.LITERT_LM) return
         viewModelScope.launch {
             conversationManager.stopGeneration()
             val currentSettings = settingsRepo.settingsFlow.first()
-            engine.loadModel(
+            engineCoordinator.loadLiteRtModel(
                 model = loaded.model,
                 backendMode = currentSettings.defaultBackendMode,
                 settings = currentSettings
